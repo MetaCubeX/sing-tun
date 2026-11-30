@@ -70,10 +70,15 @@ func (m *defaultInterfaceMonitor) delayCheckUpdate() {
 	m.access.Lock()
 	defer m.access.Unlock()
 	if m.checkUpdateTimer == nil {
-		m.checkUpdateTimer = time.AfterFunc(time.Second, m.postCheckUpdate)
-	} else {
-		m.checkUpdateTimer.Reset(time.Second)
+		m.checkUpdateTimer = time.AfterFunc(time.Second, m.runCheckUpdate)
 	}
+}
+
+func (m *defaultInterfaceMonitor) runCheckUpdate() {
+	m.access.Lock()
+	m.checkUpdateTimer = nil
+	m.access.Unlock()
+	m.postCheckUpdate()
 }
 
 func (m *defaultInterfaceMonitor) postCheckUpdate() {

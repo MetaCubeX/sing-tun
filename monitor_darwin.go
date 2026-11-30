@@ -92,9 +92,19 @@ func (m *networkUpdateMonitor) loopUpdate1(routeSocketFile *os.File) {
 		return
 	}
 	for _, message := range messages {
-		if _, isRouteMessage := message.(*route.RouteMessage); isRouteMessage {
-			m.emit()
-			return
+		switch msg := message.(type) {
+		case *route.RouteMessage:
+			switch msg.Type {
+			case unix.RTM_ADD, unix.RTM_DELETE, unix.RTM_CHANGE, unix.RTM_REDIRECT:
+				m.emit()
+				return
+			}
+		case *route.InterfaceAddrMessage:
+			switch msg.Type {
+			case unix.RTM_NEWADDR, unix.RTM_DELADDR:
+				m.emit()
+				return
+			}
 		}
 	}
 }
