@@ -86,6 +86,7 @@ type Options struct {
 	MTU                                   uint32
 	GSO                                   bool
 	AutoRoute                             bool
+	AutoRouteLocalOnly                    bool
 	Inet4Gateway                          netip.Addr
 	Inet6Gateway                          netip.Addr
 	DNSMode                               string

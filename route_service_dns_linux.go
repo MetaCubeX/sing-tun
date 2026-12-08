@@ -23,10 +23,11 @@ const (
 )
 
 type serviceRoute struct {
-	prefix     netip.Prefix
-	iif        string
-	forward    serviceForwardAction
-	lookupBits int
+	prefix       netip.Prefix
+	iif          string
+	forward      serviceForwardAction
+	lookupBits   int
+	localIngress bool
 }
 
 func (r serviceRoute) family() int {
@@ -130,6 +131,19 @@ func (t *NativeTun) discoverServiceRoutes() ([2]serviceRoutePlan, error) {
 	links, err := netlink.LinkList()
 	if err != nil {
 		return next, err
+	}
+	if t.options.AutoRouteLocalOnly {
+		for _, link := range links {
+			if !isLocalWorkloadIngress(link, links) {
+				continue
+			}
+			for i, address := range []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()} {
+				if i == 0 && len(t.options.Inet4Address) == 0 || i == 1 && len(t.options.Inet6Address) == 0 {
+					continue
+				}
+				next[i].routes[serviceRoute{prefix: netip.PrefixFrom(address, 0), iif: link.Attrs().Name, localIngress: true}] = true
+			}
+		}
 	}
 	gateways := make(map[int]string)
 	workloads := make(map[int]string)
@@ -409,6 +423,12 @@ func (t *NativeTun) serviceRouteRule(path serviceRoute) *netlink.Rule {
 	rule.Family = unix.AF_INET
 	if path.prefix.Addr().Is6() {
 		rule.Family = unix.AF_INET6
+	}
+	if path.localIngress {
+		rule.Priority = t.localIngressPriority[path.family()]
+		rule.IifName = path.iif
+		rule.Table = t.options.IPRoute2TableIndex
+		return rule
 	}
 	rule.Priority = t.options.IPRoute2RuleIndex
 	if t.dnatBypass != nil {

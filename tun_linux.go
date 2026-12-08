@@ -29,28 +29,29 @@ import (
 var _ LinuxTUN = (*NativeTun)(nil)
 
 type NativeTun struct {
-	tunFd             int
-	tunFile           *os.File
-	interfaceCallback *list.Element[DefaultInterfaceUpdateCallback]
-	resolvedDNSPath   string
-	options           Options
-	routeAccess       sync.Mutex
-	dnatBypass        *autoRouteDNATBypass
-	ipvsDNSBypass     *autoRouteIPVSDNSBypass
-	serviceRoutes     [2]map[serviceRoute]bool
-	forwardPriority   [2]int
-	ipvsDNSPending    map[ipvsDNSDestination]bool
-	ruleIndex6        []int
-	readAccess        sync.Mutex
-	writeAccess       sync.Mutex
-	vnetHdr           bool
-	writeBuffer       []byte
-	gsoToWrite        []int
-	tcpGROTable       *tcpGROTable
-	udpGroAccess      sync.Mutex
-	udpGROTable       *udpGROTable
-	gro               groDisablementFlags
-	txChecksumOffload bool
+	tunFd                int
+	tunFile              *os.File
+	interfaceCallback    *list.Element[DefaultInterfaceUpdateCallback]
+	resolvedDNSPath      string
+	options              Options
+	routeAccess          sync.Mutex
+	dnatBypass           *autoRouteDNATBypass
+	ipvsDNSBypass        *autoRouteIPVSDNSBypass
+	serviceRoutes        [2]map[serviceRoute]bool
+	forwardPriority      [2]int
+	localIngressPriority [2]int
+	ipvsDNSPending       map[ipvsDNSDestination]bool
+	ruleIndex6           []int
+	readAccess           sync.Mutex
+	writeAccess          sync.Mutex
+	vnetHdr              bool
+	writeBuffer          []byte
+	gsoToWrite           []int
+	tcpGROTable          *tcpGROTable
+	udpGroAccess         sync.Mutex
+	udpGROTable          *udpGROTable
+	gro                  groDisablementFlags
+	txChecksumOffload    bool
 }
 
 func New(options Options) (Tun, error) {
@@ -971,6 +972,12 @@ func (t *NativeTun) rules() []*netlink.Rule {
 		it.Invert = true
 		it.IifName = "lo"
 		it.Table = t.options.IPRoute2TableIndex
+		t.localIngressPriority[0] = priority
+		if t.options.AutoRouteLocalOnly {
+			it.Priority++
+			it.Table = -1
+			it.Goto = nopPriority
+		}
 		it.Family = unix.AF_INET
 		rules = append(rules, it)
 
@@ -1032,6 +1039,12 @@ func (t *NativeTun) rules() []*netlink.Rule {
 		it = netlink.NewRule()
 		it.Priority = priority6
 		it.Table = t.options.IPRoute2TableIndex
+		t.localIngressPriority[1] = priority6
+		if t.options.AutoRouteLocalOnly {
+			it.Priority++
+			it.Table = -1
+			it.Goto = nopPriority
+		}
 		it.Family = unix.AF_INET6
 		rules = append(rules, it)
 		// priority6++

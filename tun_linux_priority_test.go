@@ -22,12 +22,15 @@ func TestAutoRoutePolicyPriorityBudget(t *testing.T) {
 			if family != "ipv4" {
 				n.options.Inet6Address = []netip.Prefix{netip.MustParsePrefix("fd00::1/126")}
 			}
-			for _, rule := range n.rules() {
-				if rule.Goto >= 0 {
-					require.Greater(t, rule.Goto, rule.Priority, "policy jump must move forward: %v", rule)
-				}
-				if rule.Table == 19001 {
-					require.Less(t, rule.Priority, 19010, "bypass target must follow every TUN lookup")
+			for _, localOnly := range []bool{false, true} {
+				n.options.AutoRouteLocalOnly = localOnly
+				for _, rule := range n.rules() {
+					if rule.Goto >= 0 {
+						require.Greater(t, rule.Goto, rule.Priority, "policy jump must move forward: %v", rule)
+					}
+					if rule.Table == 19001 {
+						require.Less(t, rule.Priority, 19010, "bypass target must follow every TUN lookup")
+					}
 				}
 			}
 		})
