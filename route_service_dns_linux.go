@@ -116,8 +116,8 @@ func isCNIDNSInterface(name string) bool {
 
 // Socket load balancing can translate DNS to a backend before the first
 // lookup. Calico can route the Service itself to its BPF ingress device.
-// On iptables-legacy, mangle PREROUTING runs before kube-proxy DNAT, so
-// CNI pod routes also need direct port-53 lookups in the main table.
+// DNS can arrive already translated by another node, without a local DNAT
+// mark. CNI pod routes need direct port-53 lookups with either firewall backend.
 func (t *NativeTun) discoverServiceRoutes() ([2]serviceRoutePlan, error) {
 	var next [2]serviceRoutePlan
 	for i := range next {
@@ -131,7 +131,6 @@ func (t *NativeTun) discoverServiceRoutes() ([2]serviceRoutePlan, error) {
 	if err != nil {
 		return next, err
 	}
-	legacyMode := t.dnatBypass != nil && !t.dnatBypass.useNFTables
 	gateways := make(map[int]string)
 	workloads := make(map[int]string)
 	cniDNS := make(map[int]bool)
@@ -152,7 +151,7 @@ func (t *NativeTun) discoverServiceRoutes() ([2]serviceRoutePlan, error) {
 			workloads[a.Index] = a.Name
 		}
 	}
-	if len(gateways) == 0 && !(legacyMode && (len(workloads) > 0 || len(cniDNS) > 0)) {
+	if len(gateways) == 0 && len(workloads) == 0 && len(cniDNS) == 0 {
 		return next, nil
 	}
 	if calicoBPF && t.ipvsDNSBypass != nil {
@@ -222,9 +221,8 @@ func (t *NativeTun) discoverServiceRoutes() ([2]serviceRoutePlan, error) {
 			onLinkCalico = onLinkCalico && route.Scope == netlink.SCOPE_LINK
 		}
 		localBackend := calicoBPF && onLinkCalico
-		cniOverlayDNS := (legacyMode || calicoBPF) && route.Type == unix.RTN_UNICAST && cniDNS[route.LinkIndex]
-		legacyCalicoDNS := legacyMode && onLinkCalico
-		isService := viaGateway || localBackend || cniOverlayDNS || legacyCalicoDNS
+		cniOverlayDNS := route.Type == unix.RTN_UNICAST && cniDNS[route.LinkIndex]
+		isService := viaGateway || onLinkCalico || cniOverlayDNS
 		previous, exists := dns[dst]
 		if !exists || route.Priority < previous.metric || (route.Priority == previous.metric && !isService) {
 			dns[dst] = serviceDNSRoute{metric: route.Priority, service: isService}
