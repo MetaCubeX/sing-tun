@@ -25,6 +25,7 @@ type autoRedirect struct {
 	serviceDNSDestinations func() []netip.Addr
 	serviceDNSBackends     func() []DNSHijackRule
 	serviceDNSSetIDs       [6]uint32
+	workloadIngressSetID   uint32
 	serviceDNSAccess       sync.Mutex
 	serviceDNSActive       bool
 	ctx                    context.Context
@@ -159,9 +160,12 @@ func (r *autoRedirect) Start() error {
 			return E.Errors(err, common.Close(common.PtrOrNil(r.redirectServer)))
 		}
 		if runtime.GOOS != "android" && r.tunOptions.AutoRoute && r.networkMonitor != nil &&
-			r.interfaceFinder != nil && r.tunOptions.DNSModeOrDefault() == DNSModeHijack {
-			r.legacyDNSActive = true
-			r.networkListener = r.networkMonitor.RegisterCallback(r.refreshIPTablesLocalDNS)
+			r.interfaceFinder != nil {
+			r.legacyDNSActive = r.tunOptions.DNSModeOrDefault() == DNSModeHijack
+			r.networkListener = r.networkMonitor.RegisterCallback(func() {
+				r.refreshIPTablesLocalDNS()
+				r.UpdateServiceDNS()
+			})
 			r.refreshIPTablesLocalDNS()
 		}
 	}

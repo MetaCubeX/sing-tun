@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync/atomic"
 
@@ -136,13 +137,24 @@ func (r *autoRedirect) nftablesServiceDNSBypass(nft *nftables.Conn, table *nftab
 
 func (r *autoRedirect) syncIPTablesServiceDNS(path string) error {
 	ipv6 := path != r.iptablesPath
-	servers, err := r.tunOptions.DNSServerAddress()
-	if err != nil {
-		return err
+	var servers []netip.Addr
+	var err error
+	if r.serviceDNSAddresses != nil || r.serviceDNSDestinations != nil {
+		servers, err = r.tunOptions.DNSServerAddress()
+		if err != nil {
+			return err
+		}
 	}
 	chain := r.tableName + "-service-dns"
 	var rules strings.Builder
 	fmt.Fprintf(&rules, "*nat\n-F %s\n", chain)
+	names, err := r.workloadIngress()
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		fmt.Fprintf(&rules, "-A %s -i %s -p tcp -j ACCEPT\n", chain, name)
+	}
 	for _, address := range servers {
 		if address.Is6() == ipv6 {
 			fmt.Fprintf(&rules, "-A %s -d %s -j RETURN\n", chain, address)
@@ -176,7 +188,7 @@ func (r *autoRedirect) syncIPTablesServiceDNS(path string) error {
 }
 
 func (r *autoRedirect) syncServiceDNS() error {
-	if r.serviceDNSAddresses == nil && r.serviceDNSDestinations == nil {
+	if runtime.GOOS != "linux" || !r.tunOptions.AutoRoute && r.serviceDNSAddresses == nil && r.serviceDNSDestinations == nil {
 		return nil
 	}
 
@@ -214,6 +226,9 @@ func (r *autoRedirect) updateNFTablesServiceDNS() error {
 	defer nft.CloseLasting()
 	table, err := nft.ListTableOfFamily(r.tableName, nftables.TableFamilyINet)
 	if err != nil {
+		return err
+	}
+	if err = r.nftablesWorkloadIngressSet(nft, table, true); err != nil {
 		return err
 	}
 	if err = r.nftablesServiceDNSSet(nft, table, true); err != nil {

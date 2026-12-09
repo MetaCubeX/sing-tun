@@ -133,6 +133,21 @@ func (r *autoRedirect) nftablesCreateLoopbackAddressSets(
 }
 
 func (r *autoRedirect) nftablesCreateExcludeRules(nft *nftables.Conn, table *nftables.Table, chain *nftables.Chain) error {
+	if r.workloadIngressSetID != 0 {
+		var nativeDestination []expr.Any
+		switch chain.Hooknum {
+		case nftables.ChainHookPrerouting:
+			nativeDestination = []expr.Any{&expr.Fib{Register: 1, ResultOIFNAME: true, FlagDADDR: true}}
+		case nftables.ChainHookOutput:
+			nativeDestination = []expr.Any{&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1}}
+		}
+		if len(nativeDestination) > 0 {
+			nativeDestination = append(nativeDestination,
+				&expr.Lookup{SourceRegister: 1, SetID: r.workloadIngressSetID, SetName: "local_workload_ingress"},
+				&expr.Counter{}, &expr.Verdict{Kind: expr.VerdictReturn})
+			nft.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: nativeDestination})
+		}
+	}
 	if err := r.nftablesServiceDNSBypass(nft, table, chain); err != nil {
 		return err
 	}
@@ -754,6 +769,8 @@ func (r *autoRedirect) nftablesCreateRedirect(
 	nft *nftables.Conn, table *nftables.Table, chain *nftables.Chain,
 	exprs ...expr.Any,
 ) error {
+	r.nftablesMarkedWorkloadRedirect(nft, table, chain, exprs)
+	exprs = append(exprs, r.nftablesWorkloadRedirectConditions(chain)...)
 	exprsRedirect := []expr.Any{
 		&expr.Meta{
 			Key:      expr.MetaKeyL4PROTO,

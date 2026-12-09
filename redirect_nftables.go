@@ -27,6 +27,9 @@ func (r *autoRedirect) setupNFTables() error {
 		Family: nftables.TableFamilyINet,
 	})
 
+	if err = r.nftablesWorkloadIngressSet(nft, table, false); err != nil {
+		return err
+	}
 	if err = r.nftablesServiceDNSSet(nft, table, false); err != nil {
 		return err
 	}
@@ -296,7 +299,7 @@ func (r *autoRedirect) nftablesUpdateLocalAddressSet() error {
 			return it.Name == "lo" || prefix.Addr().IsGlobalUnicast()
 		})
 	})
-	if slices.Equal(newLocalAddresses, r.localAddresses) {
+	if slices.Equal(newLocalAddresses, r.localAddresses) && !r.tunOptions.AutoRoute {
 		return nil
 	}
 	nft, err := nftables.New()
@@ -306,6 +309,9 @@ func (r *autoRedirect) nftablesUpdateLocalAddressSet() error {
 	defer nft.CloseLasting()
 	table, err := nft.ListTableOfFamily(r.tableName, nftables.TableFamilyINet)
 	if err != nil {
+		return err
+	}
+	if err = r.nftablesWorkloadIngressSet(nft, table, true); err != nil {
 		return err
 	}
 	err = r.nftablesCreateLocalAddressSets(nft, table, newLocalAddresses, r.localAddresses)
