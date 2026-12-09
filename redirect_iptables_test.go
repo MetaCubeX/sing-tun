@@ -40,6 +40,7 @@ func TestAutoRedirectIPTablesLocalDestinationOrder(t *testing.T) {
 				0o700,
 			))
 			t.Setenv("IPTABLES_LOG", commandLogPath)
+			require.NoError(t, os.WriteFile(iptablesPath+"-restore", []byte("#!/bin/sh\ncat >/dev/null\n"), 0o700))
 
 			redirect := &autoRedirect{
 				tunOptions: &Options{

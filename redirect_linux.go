@@ -21,6 +21,12 @@ import (
 
 type autoRedirect struct {
 	tunOptions             *Options
+	serviceDNSAddresses    func() []netip.Addr
+	serviceDNSDestinations func() []netip.Addr
+	serviceDNSBackends     func() []DNSHijackRule
+	serviceDNSSetIDs       [6]uint32
+	serviceDNSAccess       sync.Mutex
+	serviceDNSActive       bool
 	ctx                    context.Context
 	handler                Handler
 	logger                 logger.Logger
@@ -59,6 +65,11 @@ func NewAutoRedirect(options AutoRedirectOptions) (AutoRedirect, error) {
 		customRedirectPortFunc: options.CustomRedirectPort,
 		routeAddressSet:        options.RouteAddressSet,
 		routeExcludeAddressSet: options.RouteExcludeAddressSet,
+	}
+	if runtime.GOOS == "linux" {
+		r.serviceDNSAddresses = options.ServiceDNSAddresses
+		r.serviceDNSDestinations = options.ServiceDNSDestinations
+		r.serviceDNSBackends = options.ServiceDNSBackends
 	}
 	var err error
 	if runtime.GOOS == "android" {
@@ -154,10 +165,19 @@ func (r *autoRedirect) Start() error {
 			r.refreshIPTablesLocalDNS()
 		}
 	}
+	if err == nil {
+		r.serviceDNSAccess.Lock()
+		r.serviceDNSActive = true
+		r.serviceDNSAccess.Unlock()
+		err = r.syncServiceDNS()
+	}
 	return err
 }
 
 func (r *autoRedirect) Close() error {
+	r.serviceDNSAccess.Lock()
+	r.serviceDNSActive = false
+	r.serviceDNSAccess.Unlock()
 	if r.useNFTables {
 		r.cleanupNFTables()
 	} else {

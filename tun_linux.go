@@ -409,9 +409,7 @@ func (t *NativeTun) configure(tunLink netlink.Link) error {
 
 	if t.options.AutoRoute && runtime.GOOS != "android" {
 		t.enableAutoRouteDNATBypass(prepareAutoRouteDNATBypass)
-		if !t.options.AutoRedirectMarkMode || t.dnatBypass != nil {
-			t.enableAutoRouteIPVSDNSBypass(ipvsTablePath)
-		}
+		t.enableAutoRouteIPVSDNSBypass(ipvsTablePath)
 	}
 
 	err = t.setRoute(tunLink)
@@ -463,7 +461,7 @@ func (t *NativeTun) configure(tunLink netlink.Link) error {
 }
 
 func (t *NativeTun) rollbackAutoRoute(tunLink netlink.Link) error {
-	return E.Errors(t.unsetSearchDomainForSystemdResolved(), t.removeCalicoProbeRules(), common.Close(common.PtrOrNil(t.dnatBypass)), t.unsetRules(), t.unsetRoute0(tunLink))
+	return E.Errors(t.unsetSearchDomainForSystemdResolved(), t.removeCalicoProbeRules(), t.removeServiceDNSPolicies(), common.Close(common.PtrOrNil(t.dnatBypass)), t.unsetRules(), t.unsetRoute0(tunLink))
 }
 
 func (t *NativeTun) removeCalicoProbeRules() error {
@@ -512,7 +510,7 @@ func (t *NativeTun) Close() error {
 	}
 	t.routeAccess.Lock()
 	defer t.routeAccess.Unlock()
-	err := E.Errors(t.unsetSearchDomainForSystemdResolved(), t.removeCalicoProbeRules())
+	err := E.Errors(t.unsetSearchDomainForSystemdResolved(), t.removeCalicoProbeRules(), t.removeServiceDNSPolicies())
 	t.unsetAddresses()
 	return E.Errors(err, common.Close(common.PtrOrNil(t.dnatBypass)), t.unsetRules(), t.unsetRoute(), common.Close(common.PtrOrNil(t.tunFile)))
 }

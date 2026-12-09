@@ -2,6 +2,7 @@ package tun
 
 import (
 	"context"
+	"net/netip"
 
 	"github.com/metacubex/sing/common/control"
 	"github.com/metacubex/sing/common/logger"
@@ -18,10 +19,14 @@ type AutoRedirect interface {
 	Start() error
 	Close() error
 	UpdateRouteAddressSet()
+	UpdateServiceDNS()
 }
 
 type AutoRedirectOptions struct {
 	TunOptions             *Options
+	ServiceDNSAddresses    func() []netip.Addr
+	ServiceDNSDestinations func() []netip.Addr
+	ServiceDNSBackends     func() []DNSHijackRule
 	Context                context.Context
 	Handler                Handler
 	Logger                 logger.Logger

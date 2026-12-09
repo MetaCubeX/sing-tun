@@ -30,6 +30,7 @@ const (
 )
 
 type ipvsSnapshot struct {
+	services     []netip.Addr
 	destinations []ipvsDNSDestination
 	hasServices  [2]bool
 }
@@ -37,15 +38,17 @@ type ipvsSnapshot struct {
 type autoRouteIPVSDNSBypass struct {
 	path string
 
-	topologyVersion atomic.Uint64
-	access          sync.RWMutex
-	destinations    []ipvsDNSDestination
-	hasServices     [2]bool
-	started         bool
-	closeOnce       sync.Once
-	events          chan struct{}
-	stop            chan struct{}
-	done            chan struct{}
+	topologyVersion  atomic.Uint64
+	access           sync.RWMutex
+	destinations     []ipvsDNSDestination
+	observed         []ipvsDNSDestination
+	observedServices []netip.Addr
+	hasServices      [2]bool
+	started          bool
+	closeOnce        sync.Once
+	events           chan struct{}
+	stop             chan struct{}
+	done             chan struct{}
 }
 
 type ipvsDNSDestination struct {
@@ -63,6 +66,8 @@ func newAutoRouteIPVSDNSBypass(path string) (*autoRouteIPVSDNSBypass, error) {
 	snapshot, err := bypass.LoadSnapshot()
 	if err == nil {
 		bypass.destinations = snapshot.destinations
+		bypass.observed = snapshot.destinations
+		bypass.observedServices = snapshot.services
 		bypass.hasServices = snapshot.hasServices
 	}
 	return bypass, err
@@ -230,7 +235,35 @@ func (t *NativeTun) refreshIPVSDNSBypass() {
 			t.options.Logger.Warn(E.Cause(err, "refresh published port destinations"))
 		}
 	}
+	snapshot, err := t.ipvsDNSBypass.LoadSnapshot()
+	if err != nil {
+		if routeErr := t.refreshServiceRoutes(); routeErr != nil && t.options.Logger != nil {
+			t.options.Logger.Warn(E.Cause(routeErr, "refresh CNI DNS routes"))
+		}
+		if t.options.Logger != nil {
+			t.options.Logger.Warn(E.Cause(err, "refresh DNS service topology"))
+		}
+		return
+	}
+	t.ipvsDNSBypass.access.Lock()
+	t.ipvsDNSBypass.observed = append([]ipvsDNSDestination(nil), snapshot.destinations...)
+	t.ipvsDNSBypass.observedServices = append([]netip.Addr(nil), snapshot.services...)
+	t.ipvsDNSBypass.access.Unlock()
+	if t.options.ServiceDNSChanged != nil {
+		defer t.options.ServiceDNSChanged()
+	}
 	if t.options.AutoRedirectMarkMode {
+		var plans [2]serviceRoutePlan
+		for i := range plans {
+			plans[i].routes = make(map[serviceRoute]bool)
+		}
+		policyErr := t.addServiceDNSPolicies(&plans)
+		if policyErr == nil {
+			policyErr = t.syncServicePlans(plans)
+		}
+		if policyErr != nil && t.options.Logger != nil {
+			t.options.Logger.Warn(E.Cause(policyErr, "refresh marked DNS service policies"))
+		}
 		if b := t.dnatBypass; b != nil && len(b.options.Inet4Address) > 0 {
 			if err := b.srcValidMarks.syncForRPF(ipv4ConfPath, nil); err != nil && t.options.Logger != nil {
 				t.options.Logger.Warn(E.Cause(err, "refresh src_valid_mark"))
@@ -240,13 +273,6 @@ func (t *NativeTun) refreshIPVSDNSBypass() {
 	}
 	if err := t.refreshServiceRoutes(); err != nil && t.options.Logger != nil {
 		t.options.Logger.Warn(E.Cause(err, "refresh eBPF service routes"))
-	}
-	snapshot, err := t.ipvsDNSBypass.LoadSnapshot()
-	if err != nil {
-		if t.options.Logger != nil {
-			t.options.Logger.Warn(E.Cause(err, "refresh auto-route IPVS DNS bypass"))
-		}
-		return
 	}
 	t.ipvsDNSBypass.setHasServices(snapshot.hasServices)
 	oldDestinations := t.ipvsDNSBypass.Destinations()
@@ -444,6 +470,7 @@ func parseIPVSSnapshot(reader io.Reader) (ipvsSnapshot, error) {
 					serviceFamily = 0
 				}
 				if port == 53 {
+					snapshot.services = append(snapshot.services, addr)
 					if fields[0] == "TCP" {
 						dnsProtocol = unix.IPPROTO_TCP
 					} else {

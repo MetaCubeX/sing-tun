@@ -109,7 +109,7 @@ func TestLegacyDNATReplyKeepsExplicitInputMark(t *testing.T) {
 		cmd := exec.Command("nft", "-f", "-")
 		cmd.Stdin = strings.NewReader(`table ip reply_mark_test {
 chain published { type nat hook prerouting priority dstnat; iifname "edge0" udp dport 30080 dnat to 10.85.1.27:18888; }
-chain tag { type filter hook prerouting priority mangle - 1; iifname "backend0" udp dport 48882 meta mark set 0x2023; }
+chain packet_tag { type filter hook prerouting priority mangle - 1; iifname "backend0" udp dport 48882 meta mark set 0x2023; }
 chain record { type filter hook prerouting priority mangle + 1; iifname "backend0" udp sport 18888 ct mark set meta mark; }
 }`)
 		out, err := cmd.CombinedOutput()
@@ -144,7 +144,7 @@ chain record { type filter hook prerouting priority mangle + 1; iifname "backend
 			cmd := exec.Command("ip", "netns", "exec", "client", "python3", "-c",
 				"import socket,sys; s=socket.socket(type=socket.SOCK_DGRAM); s.bind(('203.0.113.7',int(sys.argv[1]))); s.settimeout(.4); "+
 					"s.sendto(sys.argv[2].encode(),('192.0.2.1',30080)); "+
-					"exec('try: print(s.recv(1024).decode())\\nexcept TimeoutError: pass')", tc.port, tc.payload)
+					"exec('try: print(s.recv(1024).decode())\\nexcept socket.timeout: pass')", tc.port, tc.payload)
 			out, err := cmd.CombinedOutput()
 			require.NoError(t, err, string(out))
 			marks, err := exec.Command("conntrack", "-L", "-p", "udp", "--sport", tc.port, "--dport", "30080").CombinedOutput()

@@ -42,10 +42,25 @@ func (r *autoRedirect) setupIPTablesForFamily(iptablesPath string) error {
 	tableNameOutput := r.tableName + "-output"
 	tableNamePreRouteing := r.tableName + "-prerouting"
 	redirectPort := r.redirectPort()
+	serviceChain := r.tableName + "-service-dns"
+	serviceDNS := runtime.GOOS == "linux" && (r.tunOptions.AutoRoute || r.serviceDNSAddresses != nil || r.serviceDNSDestinations != nil)
+	if serviceDNS {
+		if err := r.runShell(iptablesPath, "-t nat -N", serviceChain); err != nil {
+			return err
+		}
+		if err := r.syncIPTablesServiceDNS(iptablesPath); err != nil {
+			return err
+		}
+	}
 	// OUTPUT
 	err := r.runShell(iptablesPath, "-t nat -N", tableNameOutput)
 	if err != nil {
 		return err
+	}
+	if serviceDNS {
+		if err = r.runShell(iptablesPath, "-t nat -A", tableNameOutput, "-j", serviceChain); err != nil {
+			return err
+		}
 	}
 	err = r.runShell(iptablesPath, "-t nat -A", tableNameOutput,
 		"-p tcp -o", r.tunOptions.Name,
@@ -102,6 +117,11 @@ func (r *autoRedirect) setupIPTablesForFamily(iptablesPath string) error {
 	err = r.runShell(iptablesPath, "-t nat -N", tableNamePreRouteing)
 	if err != nil {
 		return err
+	}
+	if serviceDNS {
+		if err = r.runShell(iptablesPath, "-t nat -A", tableNamePreRouteing, "-j", serviceChain); err != nil {
+			return err
+		}
 	}
 	if r.tunOptions.AutoRoute {
 		err = r.runShell(iptablesPath, "-t nat -A", tableNamePreRouteing,
@@ -254,6 +274,8 @@ func (r *autoRedirect) cleanupIPTablesForFamily(iptablesPath string) {
 	_ = r.runShell(iptablesPath, "-t nat -X", tableNamePreRouteing)
 	_ = r.runShell(iptablesPath, "-t nat -F", r.tableName+"-local-dns")
 	_ = r.runShell(iptablesPath, "-t nat -X", r.tableName+"-local-dns")
+	_ = r.runShell(iptablesPath, "-t nat -F", r.tableName+"-service-dns")
+	_ = r.runShell(iptablesPath, "-t nat -X", r.tableName+"-service-dns")
 }
 
 func (r *autoRedirect) runShell(commands ...any) error {

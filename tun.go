@@ -87,6 +87,7 @@ type Options struct {
 	GSO                                   bool
 	AutoRoute                             bool
 	AutoRouteLocalOnly                    bool
+	ServiceDNSChanged                     func()
 	Inet4Gateway                          netip.Addr
 	Inet6Gateway                          netip.Addr
 	DNSMode                               string

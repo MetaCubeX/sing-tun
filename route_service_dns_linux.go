@@ -22,12 +22,22 @@ const (
 	ciliumReply
 )
 
+type serviceDNSAction uint8
+
+const (
+	noServiceDNSAction serviceDNSAction = iota
+	dnsServiceUpstream
+	dnsServiceListener
+)
+
 type serviceRoute struct {
 	prefix       netip.Prefix
 	iif          string
 	forward      serviceForwardAction
 	lookupBits   int
 	localIngress bool
+	dnsAction    serviceDNSAction
+	dnsPort      uint16
 }
 
 func (r serviceRoute) family() int {
@@ -144,6 +154,9 @@ func (t *NativeTun) discoverServiceRoutes() ([2]serviceRoutePlan, error) {
 				next[i].routes[serviceRoute{prefix: netip.PrefixFrom(address, 0), iif: link.Attrs().Name, localIngress: true}] = true
 			}
 		}
+	}
+	if err := t.addServiceDNSPolicies(&next); err != nil {
+		return next, err
 	}
 	gateways := make(map[int]string)
 	workloads := make(map[int]string)
@@ -424,6 +437,19 @@ func (t *NativeTun) serviceRouteRule(path serviceRoute) *netlink.Rule {
 	if path.prefix.Addr().Is6() {
 		rule.Family = unix.AF_INET6
 	}
+	if path.dnsAction == dnsServiceUpstream || path.dnsAction == dnsServiceListener {
+		rule.Priority = t.options.IPRoute2RuleIndex - 1
+		rule.Dport = netlink.NewRulePortRange(path.dnsPort, path.dnsPort)
+		if path.dnsAction == dnsServiceUpstream {
+			rule.Src = path.prefix
+			rule.Table = unix.RT_TABLE_MAIN
+		} else {
+			rule.Priority--
+			rule.Dst = path.prefix
+			rule.Table = t.options.IPRoute2TableIndex
+		}
+		return rule
+	}
 	if path.localIngress {
 		rule.Priority = t.localIngressPriority[path.family()]
 		rule.IifName = path.iif
@@ -475,4 +501,46 @@ func (t *NativeTun) serviceRouteRule(path serviceRoute) *netlink.Rule {
 	// Check against the original CNI route even when the rule covers a fragment.
 	rule.SuppressPrefixlen = path.lookupBits - 1
 	return rule
+}
+
+func (t *NativeTun) addServiceDNSPolicies(next *[2]serviceRoutePlan) error {
+	backends := t.ServiceDNSAddresses()
+	if len(backends) == 0 {
+		return nil
+	}
+	ports := t.options.serviceDNSPorts()
+	for _, address := range backends {
+		i := 0
+		if address.Is6() {
+			i = 1
+		}
+		for _, port := range ports {
+			next[i].routes[serviceRoute{prefix: netip.PrefixFrom(address, address.BitLen()), dnsAction: dnsServiceUpstream, dnsPort: port}] = true
+		}
+	}
+	addresses, err := t.options.DNSServerAddress()
+	if err != nil {
+		return err
+	}
+	for _, address := range addresses {
+		i := 0
+		if address.Is6() {
+			i = 1
+		}
+		next[i].routes[serviceRoute{prefix: netip.PrefixFrom(address, address.BitLen()), dnsAction: dnsServiceListener, dnsPort: 53}] = true
+	}
+
+	return nil
+}
+
+func (t *NativeTun) removeServiceDNSPolicies() error {
+	var result error
+	for _, paths := range t.serviceRoutes {
+		for path := range paths {
+			if path.dnsAction != noServiceDNSAction {
+				result = errors.Join(result, t.removeServiceRoute(path))
+			}
+		}
+	}
+	return result
 }

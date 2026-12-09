@@ -133,6 +133,9 @@ func (r *autoRedirect) nftablesCreateLoopbackAddressSets(
 }
 
 func (r *autoRedirect) nftablesCreateExcludeRules(nft *nftables.Conn, table *nftables.Table, chain *nftables.Chain) error {
+	if err := r.nftablesServiceDNSBypass(nft, table, chain); err != nil {
+		return err
+	}
 	if r.tunOptions.AutoRoute && chain.Hooknum == nftables.ChainHookPrerouting {
 		expressions := nftablesDNATStatusExpressions()
 		expressions = append(expressions, &expr.Counter{}, &expr.Verdict{Kind: expr.VerdictReturn})
@@ -643,20 +646,6 @@ func (r *autoRedirect) nftablesCreateExcludeRules(nft *nftables.Conn, table *nft
 		nftablesCreateExcludeDestinationIPSet(nft, table, chain, inet6RouteExcludeAddress.ID, inet6RouteExcludeAddress.Name, nftables.TableFamilyIPv6, false)
 	}
 
-	if r.tunOptions.DNSModeOrDefault() == DNSModeHijack && ((chain.Hooknum == nftables.ChainHookPrerouting && chain.Type == nftables.ChainTypeNAT) ||
-		(r.tunOptions.AutoRedirectMarkMode && chain.Hooknum == nftables.ChainHookOutput && chain.Type == nftables.ChainTypeNAT)) {
-		if err := r.nftablesCreateConfiguredDNSHijackRules(nft, table, chain); err != nil {
-			return err
-		}
-	}
-
-	if r.enableIPv4 {
-		nftablesCreateExcludeDestinationIPSet(nft, table, chain, 5, "inet4_local_address_set", nftables.TableFamilyIPv4, false)
-	}
-	if r.enableIPv6 {
-		nftablesCreateExcludeDestinationIPSet(nft, table, chain, 6, "inet6_local_address_set", nftables.TableFamilyIPv6, false)
-	}
-
 	routeAddressSet := *r.routeAddressSet
 	routeExcludeAddressSet := *r.routeExcludeAddressSet
 
@@ -674,6 +663,20 @@ func (r *autoRedirect) nftablesCreateExcludeRules(nft *nftables.Conn, table *nft
 
 	if r.enableIPv6 && len(routeExcludeAddressSet) > 0 {
 		nftablesCreateExcludeDestinationIPSet(nft, table, chain, 4, "inet6_route_exclude_address_set", nftables.TableFamilyIPv6, false)
+	}
+
+	if r.tunOptions.DNSModeOrDefault() == DNSModeHijack && ((chain.Hooknum == nftables.ChainHookPrerouting && chain.Type == nftables.ChainTypeNAT) ||
+		(r.tunOptions.AutoRedirectMarkMode && chain.Hooknum == nftables.ChainHookOutput && chain.Type == nftables.ChainTypeNAT)) {
+		if err := r.nftablesCreateConfiguredDNSHijackRules(nft, table, chain); err != nil {
+			return err
+		}
+	}
+
+	if r.enableIPv4 {
+		nftablesCreateExcludeDestinationIPSet(nft, table, chain, 5, "inet4_local_address_set", nftables.TableFamilyIPv4, false)
+	}
+	if r.enableIPv6 {
+		nftablesCreateExcludeDestinationIPSet(nft, table, chain, 6, "inet6_local_address_set", nftables.TableFamilyIPv6, false)
 	}
 
 	mptcpVerdict := expr.VerdictDrop

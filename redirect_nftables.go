@@ -27,6 +27,9 @@ func (r *autoRedirect) setupNFTables() error {
 		Family: nftables.TableFamilyINet,
 	})
 
+	if err = r.nftablesServiceDNSSet(nft, table, false); err != nil {
+		return err
+	}
 	err = r.nftablesCreateAddressSets(nft, table, false)
 	if err != nil {
 		return err
