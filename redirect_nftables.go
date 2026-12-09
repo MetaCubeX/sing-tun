@@ -59,11 +59,15 @@ func (r *autoRedirect) setupNFTables() error {
 
 	skipOutput := len(r.tunOptions.IncludeInterface) > 0 && !common.Contains(r.tunOptions.IncludeInterface, "lo") || common.Contains(r.tunOptions.ExcludeInterface, "lo")
 	if !skipOutput {
+		outputPriority := nftables.ChainPriorityMangle
+		if r.tunOptions.AutoRoute && !r.tunOptions.AutoRedirectMarkMode {
+			outputPriority = nftables.ChainPriorityRef(*nftables.ChainPriorityNATDest + 1)
+		}
 		chainOutput := nft.AddChain(&nftables.Chain{
 			Name:     "output",
 			Table:    table,
 			Hooknum:  nftables.ChainHookOutput,
-			Priority: nftables.ChainPriorityMangle,
+			Priority: outputPriority,
 			Type:     nftables.ChainTypeNAT,
 		})
 		if r.tunOptions.AutoRedirectMarkMode {
@@ -103,6 +107,13 @@ func (r *autoRedirect) setupNFTables() error {
 			r.nftablesCreateUnreachable(nft, table, chainOutputUDP)
 			r.nftablesCreateMark(nft, table, chainOutputUDP)
 		} else {
+			if r.tunOptions.AutoRoute {
+				expressions := append(nftablesDNATStatusExpressions(), &expr.Counter{}, &expr.Verdict{Kind: expr.VerdictReturn})
+				nft.AddRule(&nftables.Rule{Table: table, Chain: chainOutput, Exprs: expressions})
+			}
+			if err = r.nftablesServiceDNSBypass(nft, table, chainOutput); err != nil {
+				return err
+			}
 			err = r.nftablesCreateRedirect(nft, table, chainOutput, &expr.Meta{
 				Key:      expr.MetaKeyOIFNAME,
 				Register: 1,

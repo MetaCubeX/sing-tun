@@ -145,38 +145,58 @@ func (r *autoRedirect) syncIPTablesServiceDNS(path string) error {
 			return err
 		}
 	}
-	chain := r.tableName + "-service-dns"
 	var rules strings.Builder
-	fmt.Fprintf(&rules, "*nat\n-F %s\n", chain)
+	rules.WriteString("*nat\n")
 	names, err := r.workloadIngress()
 	if err != nil {
 		return err
 	}
-	for _, name := range names {
-		fmt.Fprintf(&rules, "-A %s -i %s -p tcp -j ACCEPT\n", chain, name)
-	}
-	for _, address := range servers {
-		if address.Is6() == ipv6 {
-			fmt.Fprintf(&rules, "-A %s -d %s -j RETURN\n", chain, address)
-		}
-	}
 	ports := r.tunOptions.serviceDNSPorts()
-	for _, selector := range []string{"-s", "-d"} {
-		for _, prefix := range r.serviceDNSPrefixes(ipv6, selector == "-d") {
-			for _, protocol := range []string{"udp", "tcp"} {
-				for _, port := range ports {
-					fmt.Fprintf(&rules, "-A %s %s %s -p %s --dport %d -j ACCEPT\n", chain, selector, prefix.Addr(), protocol, port)
+	for _, output := range []bool{false, true} {
+		chain := r.tableName + "-service-dns"
+		verdict := "ACCEPT"
+		if output {
+			chain = r.tableName + "-dns-output"
+			verdict = "RETURN"
+		}
+		fmt.Fprintf(&rules, "-F %s\n", chain)
+		if !output {
+			for _, name := range names {
+				fmt.Fprintf(&rules, "-A %s -i %s -p tcp -j ACCEPT\n", chain, name)
+			}
+		}
+		for _, address := range servers {
+			if address.Is6() == ipv6 {
+				if output {
+					fmt.Fprintf(&rules, "-A %s -d %s -g %s-output\n", chain, address, r.tableName)
+				} else {
+					fmt.Fprintf(&rules, "-A %s -d %s -j RETURN\n", chain, address)
 				}
 			}
 		}
-	}
-	if r.serviceDNSBackends != nil {
-		for _, backend := range r.serviceDNSBackends() {
-			if backend.Address.Addr().Is6() == ipv6 {
-				fmt.Fprintf(&rules, "-A %s -s %s -p %s --sport %d -j ACCEPT\n", chain, backend.Address.Addr(), backend.Network, backend.Address.Port())
+		for _, selector := range []string{"-s", "-d"} {
+			for _, prefix := range r.serviceDNSPrefixes(ipv6, selector == "-d") {
+				for _, protocol := range []string{"udp", "tcp"} {
+					for _, port := range ports {
+						fmt.Fprintf(&rules, "-A %s %s %s -p %s --dport %d -j %s\n", chain, selector, prefix.Addr(), protocol, port, verdict)
+					}
+				}
 			}
 		}
+		if r.serviceDNSBackends != nil {
+			for _, backend := range r.serviceDNSBackends() {
+				if backend.Address.Addr().Is6() == ipv6 {
+					fmt.Fprintf(&rules, "-A %s -s %s -p %s --sport %d -j %s\n", chain, backend.Address.Addr(), backend.Network, backend.Address.Port(), verdict)
+				}
+			}
+		}
+		if output {
+			// Returning from this entry resumes nat OUTPUT, including kube-proxy
+			// DNAT. Unmatched traffic continues only through our redirect chain.
+			fmt.Fprintf(&rules, "-A %s -g %s-output\n", chain, r.tableName)
+		}
 	}
+
 	rules.WriteString("COMMIT\n")
 	command := exec.Command(path+"-restore", "--wait", "5", "--noflush")
 	command.Stdin = strings.NewReader(rules.String())

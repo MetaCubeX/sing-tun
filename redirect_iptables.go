@@ -44,21 +44,25 @@ func (r *autoRedirect) setupIPTablesForFamily(iptablesPath string) error {
 	redirectPort := r.redirectPort()
 	serviceChain := r.tableName + "-service-dns"
 	serviceDNS := runtime.GOOS == "linux" && (r.tunOptions.AutoRoute || r.serviceDNSAddresses != nil || r.serviceDNSDestinations != nil)
-	if serviceDNS {
-		if err := r.runShell(iptablesPath, "-t nat -N", serviceChain); err != nil {
-			return err
-		}
-		if err := r.syncIPTablesServiceDNS(iptablesPath); err != nil {
-			return err
-		}
-	}
 	// OUTPUT
 	err := r.runShell(iptablesPath, "-t nat -N", tableNameOutput)
 	if err != nil {
 		return err
 	}
+	outputEntry := tableNameOutput
 	if serviceDNS {
-		if err = r.runShell(iptablesPath, "-t nat -A", tableNameOutput, "-j", serviceChain); err != nil {
+		for _, chain := range []string{serviceChain, r.tableName + "-dns-output"} {
+			if err = r.runShell(iptablesPath, "-t nat -N", chain); err != nil {
+				return err
+			}
+		}
+		if err = r.syncIPTablesServiceDNS(iptablesPath); err != nil {
+			return err
+		}
+		outputEntry = r.tableName + "-dns-output"
+	}
+	if r.tunOptions.AutoRoute {
+		if err = r.runShell(iptablesPath, "-t nat -A", tableNameOutput, "-m conntrack --ctstate DNAT -j RETURN"); err != nil {
 			return err
 		}
 	}
@@ -68,7 +72,11 @@ func (r *autoRedirect) setupIPTablesForFamily(iptablesPath string) error {
 	if err != nil {
 		return err
 	}
-	err = r.runShell(iptablesPath, "-t nat -I OUTPUT -j", tableNameOutput)
+	outputOperation := "-I"
+	if r.tunOptions.AutoRoute {
+		outputOperation = "-A"
+	}
+	err = r.runShell(iptablesPath, "-t nat", outputOperation, "OUTPUT -j", outputEntry)
 	if err != nil {
 		return err
 	}
@@ -254,6 +262,10 @@ func (r *autoRedirect) cleanupIPTablesForFamily(iptablesPath string) {
 	tableNameForward := r.tableName + "-forward"
 	tableNamePreRouteing := r.tableName + "-prerouting"
 
+	outputEntry := r.tableName + "-dns-output"
+	_ = r.runShell(iptablesPath, "-t nat -D OUTPUT -j", outputEntry)
+	_ = r.runShell(iptablesPath, "-t nat -F", outputEntry)
+	_ = r.runShell(iptablesPath, "-t nat -X", outputEntry)
 	_ = r.runShell(iptablesPath, "-t nat -D OUTPUT -j", tableNameOutput)
 	_ = r.runShell(iptablesPath, "-t nat -F", tableNameOutput)
 	_ = r.runShell(iptablesPath, "-t nat -X", tableNameOutput)
