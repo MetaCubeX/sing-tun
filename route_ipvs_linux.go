@@ -182,9 +182,23 @@ func (b *autoRouteIPVSDNSBypass) Load() ([]ipvsDNSDestination, error) {
 func (b *autoRouteIPVSDNSBypass) LoadSnapshot() (ipvsSnapshot, error) {
 	snapshot, err := readIPVSSnapshot(b.path)
 	if os.IsNotExist(err) {
-		return ipvsSnapshot{}, nil
+		err = nil
 	}
-	return snapshot, err
+	if err != nil || b.path != ipvsTablePath {
+		return snapshot, err
+	}
+	iptables, err := readIPTablesServiceDNS()
+	if err != nil {
+		return ipvsSnapshot{}, err
+	}
+	// hasServices describes IPVS forwarding and must not include iptables.
+	snapshot.services = append(snapshot.services, iptables.services...)
+	set := make(map[ipvsDNSDestination]struct{})
+	for _, backend := range append(snapshot.destinations, iptables.destinations...) {
+		set[backend] = struct{}{}
+	}
+	snapshot.destinations = sortedIPVSDNSDestinations(set)
+	return snapshot, nil
 }
 
 func (b *autoRouteIPVSDNSBypass) Destinations() []ipvsDNSDestination {
