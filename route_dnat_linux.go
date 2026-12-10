@@ -574,23 +574,33 @@ func (b *autoRouteDNATBypass) cleanupStaleIPTables() error {
 		if ipv6 {
 			family = nftables.TableFamilyIPv6
 		}
-		probedExplicit := false
+		probedBackends := make(map[string]bool)
 		for _, backend := range []string{"-legacy", "-nft", ""} {
-			if backend == "" && probedExplicit {
-				break
-			}
 			path, lookupErr := exec.LookPath(tool + backend)
 			if lookupErr != nil {
 				continue
 			}
-			if backend != "" {
-				probedExplicit = true
+			kind := backend
+			if kind == "" {
+				version, versionErr := exec.Command(path, "-V").CombinedOutput()
+				if versionErr != nil {
+					err = errors.Join(err, E.Extend(versionErr, string(version)))
+					continue
+				}
+				kind = "-legacy"
+				if strings.Contains(string(version), "nf_tables") {
+					kind = "-nft"
+				}
+			}
+			if probedBackends[kind] {
+				continue
 			}
 			if path == b.iptablesPath || path == b.ip6tablesPath {
+				probedBackends[kind] = true
 				continue
 			}
 			checkMangle, checkRaw := true, true
-			switch backend {
+			switch kind {
 			case "-legacy":
 				checkMangle = legacyIPTablesHasTable(ipv6, "mangle")
 				checkRaw = legacyIPTablesHasTable(ipv6, "raw")
@@ -599,11 +609,16 @@ func (b *autoRouteDNATBypass) cleanupStaleIPTables() error {
 					checkMangle, checkRaw = hasMangle, hasRaw
 				}
 			}
+			var cleanupErr error
 			if checkMangle {
-				err = errors.Join(err, b.cleanupIPTablesPath(path))
+				cleanupErr = errors.Join(cleanupErr, b.cleanupIPTablesPath(path))
 			}
 			if checkRaw {
-				err = errors.Join(err, cleanupIPTablesChain(path, "raw", "OUTPUT", b.chainName))
+				cleanupErr = errors.Join(cleanupErr, cleanupIPTablesChain(path, "raw", "OUTPUT", b.chainName))
+			}
+			err = errors.Join(err, cleanupErr)
+			if cleanupErr == nil {
+				probedBackends[kind] = true
 			}
 		}
 	}
