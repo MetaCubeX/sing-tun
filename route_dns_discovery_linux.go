@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+
+	"github.com/metacubex/nftables"
 )
 
 func (b *autoRouteIPVSDNSBypass) LoadSnapshot() (ipvsSnapshot, error) {
@@ -27,7 +29,9 @@ func (b *autoRouteIPVSDNSBypass) LoadSnapshot() (ipvsSnapshot, error) {
 	if b.path == ipvsTablePath {
 		sources = append(sources,
 			source{"iptables", func() (ipvsSnapshot, error) { return readIPTablesServiceDNSFamily("iptables-save") }},
-			source{"ip6tables", func() (ipvsSnapshot, error) { return readIPTablesServiceDNSFamily("ip6tables-save") }})
+			source{"ip6tables", func() (ipvsSnapshot, error) { return readIPTablesServiceDNSFamily("ip6tables-save") }},
+			source{"nftables-ip", func() (ipvsSnapshot, error) { return readNFTablesServiceDNS(nftables.TableFamilyIPv4) }},
+			source{"nftables-ip6", func() (ipvsSnapshot, error) { return readNFTablesServiceDNS(nftables.TableFamilyIPv6) }})
 	}
 	if b.snapshots == nil {
 		b.snapshots = make(map[string]ipvsSnapshot)

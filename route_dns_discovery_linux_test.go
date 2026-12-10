@@ -3,10 +3,12 @@
 package tun
 
 import (
+	"fmt"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -76,4 +78,53 @@ func TestDNSDiscoveryRetainsFailedSourceUntilRecovery(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, after.destinations)
 	})
+}
+
+func TestNativeNFTablesDNSServiceDiscovery(t *testing.T) {
+	for _, family := range []string{"ip", "ip6"} {
+		t.Run(family, func(t *testing.T) {
+			runCalicoIntegration(t, func() {
+				vip, first, second, stale := "10.96.0.10", "10.85.1.27", "10.85.1.28", "10.85.1.99"
+				addressType := "ipv4_addr"
+				if family == "ip6" {
+					vip, first, second, stale = "fd96::10", "fd85::27", "fd85::28", "fd85::99"
+					addressType = "ipv6_addr"
+				}
+				endpoint := func(address string, port uint16) string {
+					return netip.AddrPortFrom(netip.MustParseAddr(address), port).String()
+				}
+				// This is kube-proxy's service-ips dispatch and anonymous endpoint verdict map.
+				program := fmt.Sprintf(`table %s kube-proxy {
+map service-ips { type %s . inet_proto . inet_service : verdict;
+elements = { %s . udp . 53 : goto service-dns, %s . tcp . 53 : goto service-dns, %s . tcp . 80 : goto service-web }; }
+chain service-dns { numgen random mod 2 vmap { 0 : goto endpoint-a, 1 : goto endpoint-b }; }
+chain endpoint-a { meta l4proto { tcp, udp } dnat to %s; }
+chain endpoint-b { meta l4proto { tcp, udp } dnat to %s; }
+chain service-web { meta l4proto tcp dnat to %s; }
+chain stale-endpoint { meta l4proto udp dnat to %s; }
+}`, family, addressType, vip, vip, vip, endpoint(first, 53), endpoint(second, 5353), endpoint(stale, 53), endpoint(stale, 53))
+				cmd := exec.Command("nft", "-f", "-")
+				cmd.Stdin = strings.NewReader(program)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, string(out))
+				b := &autoRouteIPVSDNSBypass{path: ipvsTablePath}
+				snapshot, err := b.LoadSnapshot()
+				require.NoError(t, err)
+				require.Equal(t, []netip.Addr{netip.MustParseAddr(vip)}, snapshot.services)
+				var expected []ipvsDNSDestination
+				for _, protocol := range []int{unix.IPPROTO_TCP, unix.IPPROTO_UDP} {
+					expected = append(expected,
+						ipvsDNSDestination{protocol: protocol, endpoint: netip.MustParseAddrPort(endpoint(first, 53))},
+						ipvsDNSDestination{protocol: protocol, endpoint: netip.MustParseAddrPort(endpoint(second, 5353))})
+				}
+				require.ElementsMatch(t, expected, snapshot.destinations)
+				require.Empty(t, snapshot.hasServices, "native nftables must not enable IPVS-specific routing")
+				out, err = exec.Command("nft", "delete", "table", family, "kube-proxy").CombinedOutput()
+				require.NoError(t, err, string(out))
+				snapshot, err = b.LoadSnapshot()
+				require.NoError(t, err)
+				require.Empty(t, snapshot.destinations, "successful table removal must discard its cached endpoints")
+			})
+		})
+	}
 }
