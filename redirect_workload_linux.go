@@ -98,6 +98,25 @@ func (r *autoRedirect) nftablesWorkloadIngressSet(nft *nftables.Conn, table *nft
 	return nft.AddSet(set, elements)
 }
 
+func (r *autoRedirect) nftablesPreserveNativeWorkload(nft *nftables.Conn, table *nftables.Table, chain *nftables.Chain) {
+	if r.workloadIngressSetID == 0 {
+		return
+	}
+	var destination []expr.Any
+	switch chain.Hooknum {
+	case nftables.ChainHookPrerouting:
+		destination = []expr.Any{&expr.Fib{Register: 1, ResultOIFNAME: true, FlagDADDR: true}}
+	case nftables.ChainHookOutput:
+		destination = []expr.Any{&expr.Meta{Key: expr.MetaKeyOIFNAME, Register: 1}}
+	default:
+		return
+	}
+	destination = append(destination,
+		&expr.Lookup{SourceRegister: 1, SetID: r.workloadIngressSetID, SetName: "local_workload_ingress"},
+		&expr.Counter{}, &expr.Verdict{Kind: expr.VerdictReturn})
+	nft.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: destination})
+}
+
 func (r *autoRedirect) nftablesWorkloadRedirectConditions(chain *nftables.Chain) []expr.Any {
 	if runtime.GOOS != "linux" || !r.tunOptions.AutoRoute || chain.Hooknum != nftables.ChainHookPrerouting {
 		return nil

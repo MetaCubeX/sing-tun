@@ -169,3 +169,66 @@ while True:
 		})
 	}
 }
+
+func TestMarkedNativeWorkloadUDPKeepsForwardingMarks(t *testing.T) {
+	runCalicoIntegration(t, func() {
+		setupForwardingPeers(t, "cali-pod")
+		runTestIP(t, "link", "set", "edge0", "down")
+		runTestIP(t, "link", "set", "edge0", "name", "cali-client")
+		runTestIP(t, "link", "set", "cali-client", "up")
+		rules := exec.Command("nft", "-f", "-")
+		rules.Stdin = strings.NewReader(`table ip workload_policy {
+	chain seed_mark {
+		type filter hook prerouting priority mangle; policy accept;
+		iifname "cali-client" udp dport 18081 meta mark set 0x10000 ct mark set 0x10000
+	}
+	chain check_mark {
+		type filter hook forward priority filter; policy accept;
+		udp dport 18081 meta mark != 0x10000 drop
+		udp dport 18081 ct mark != 0x10000 drop
+	}
+}`)
+		out, err := rules.CombinedOutput()
+		require.NoError(t, err, string(out))
+		server := exec.Command("ip", "netns", "exec", "backend", "python3", "-u", "-c", `import socket
+s=socket.socket(type=socket.SOCK_DGRAM)
+s.bind(('10.85.1.27',18081))
+print('ready',flush=True)
+while True:
+ data,peer=s.recvfrom(1024);s.sendto(peer[0].encode()+b':'+data,peer)`)
+		require.NoError(t, server.Start())
+		t.Cleanup(func() { _ = server.Process.Kill(); _ = server.Wait() })
+		require.Eventually(t, func() bool {
+			out, _ := exec.Command("ip", "netns", "exec", "backend", "ss", "-lnu").Output()
+			return strings.Contains(string(out), "10.85.1.27:18081")
+		}, 3*time.Second, 20*time.Millisecond)
+		exchange := func(token string) {
+			out, err := exec.Command("ip", "netns", "exec", "client", "python3", "-c", `import socket,sys
+s=socket.socket(type=socket.SOCK_DGRAM);s.settimeout(1)
+s.sendto(sys.argv[1].encode(),('10.85.1.27',18081));print(s.recv(1024).decode())`, token).CombinedOutput()
+			require.NoError(t, err, string(out))
+			require.Equal(t, "192.0.2.2:"+token, strings.TrimSpace(string(out)))
+		}
+		exchange("before")
+		runTestIP(t, "link", "add", "test-tun", "type", "dummy")
+		runTestIP(t, "addr", "add", "198.18.0.1/30", "dev", "test-tun")
+		runTestIP(t, "link", "set", "test-tun", "up")
+		monitor, err := NewNetworkUpdateMonitor(logger.NOP())
+		require.NoError(t, err)
+		defer monitor.Close()
+		require.NoError(t, monitor.Start())
+		var include, exclude []*netipx.IPSet
+		redirect, err := NewAutoRedirect(AutoRedirectOptions{
+			TunOptions: &Options{Name: "test-tun", AutoRoute: true, AutoRedirectMarkMode: true, AutoRedirectInputMark: DefaultAutoRedirectInputMark, AutoRedirectOutputMark: DefaultAutoRedirectOutputMark, Inet4Address: []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30")}},
+			TableName:  "review", Context: context.Background(), Logger: logger.NOP(),
+			NetworkMonitor: monitor, InterfaceFinder: control.NewDefaultInterfaceFinder(),
+			CustomRedirectPort: func() int { return 12345 }, RouteAddressSet: &include, RouteExcludeAddressSet: &exclude,
+		})
+		require.NoError(t, err)
+		r := redirect.(*autoRedirect)
+		require.True(t, r.useNFTables)
+		require.NoError(t, r.Start())
+		defer r.Close()
+		exchange("marked")
+	})
+}

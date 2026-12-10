@@ -205,6 +205,7 @@ func (r *autoRedirect) setupNFTables() error {
 				},
 			},
 		})
+		r.nftablesPreserveNativeWorkload(nft, table, chainPreRoutingUDP)
 		nft.AddRule(&nftables.Rule{
 			Table: table,
 			Chain: chainPreRoutingUDP,
