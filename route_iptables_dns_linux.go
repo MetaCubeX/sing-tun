@@ -103,20 +103,14 @@ func parseIPTablesServiceDNS(rules string) ipvsSnapshot {
 	return snapshot
 }
 
-func readIPTablesServiceDNS() (ipvsSnapshot, error) {
-	var snapshot ipvsSnapshot
-	for _, name := range []string{"iptables-save", "ip6tables-save"} {
-		path, err := exec.LookPath(name)
-		if err != nil {
-			continue
-		}
-		output, err := exec.Command(path, "-t", "nat").CombinedOutput()
-		if err != nil {
-			return ipvsSnapshot{}, E.Extend(err, name+": "+string(output))
-		}
-		next := parseIPTablesServiceDNS(string(output))
-		snapshot.services = append(snapshot.services, next.services...)
-		snapshot.destinations = append(snapshot.destinations, next.destinations...)
+func readIPTablesServiceDNSFamily(name string) (ipvsSnapshot, error) {
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return ipvsSnapshot{}, E.Cause(err, "find DNS topology reader ", name)
 	}
-	return snapshot, nil
+	output, err := exec.Command(path, "-t", "nat").CombinedOutput()
+	if err != nil {
+		return ipvsSnapshot{}, E.Extend(err, name+": "+string(output))
+	}
+	return parseIPTablesServiceDNS(string(output)), nil
 }

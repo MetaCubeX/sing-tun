@@ -3,12 +3,25 @@
 package tun
 
 import (
+	"errors"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 	"net/netip"
 	"os/exec"
 	"testing"
 )
+
+func readIPTablesServiceDNS() (ipvsSnapshot, error) {
+	var snapshot ipvsSnapshot
+	var readErr error
+	for _, name := range []string{"iptables-save", "ip6tables-save"} {
+		next, err := readIPTablesServiceDNSFamily(name)
+		readErr = errors.Join(readErr, err)
+		snapshot.services = append(snapshot.services, next.services...)
+		snapshot.destinations = append(snapshot.destinations, next.destinations...)
+	}
+	return snapshot, readErr
+}
 
 func TestIPTablesServiceDNSSnapshot(t *testing.T) {
 	rules := `*nat

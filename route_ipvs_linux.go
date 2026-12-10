@@ -38,6 +38,9 @@ type ipvsSnapshot struct {
 type autoRouteIPVSDNSBypass struct {
 	path string
 
+	snapshotAccess sync.Mutex
+	snapshots      map[string]ipvsSnapshot
+
 	topologyVersion  atomic.Uint64
 	access           sync.RWMutex
 	destinations     []ipvsDNSDestination
@@ -64,12 +67,10 @@ func newAutoRouteIPVSDNSBypass(path string) (*autoRouteIPVSDNSBypass, error) {
 		done:   make(chan struct{}),
 	}
 	snapshot, err := bypass.LoadSnapshot()
-	if err == nil {
-		bypass.destinations = snapshot.destinations
-		bypass.observed = snapshot.destinations
-		bypass.observedServices = snapshot.services
-		bypass.hasServices = snapshot.hasServices
-	}
+	bypass.destinations = snapshot.destinations
+	bypass.observed = snapshot.destinations
+	bypass.observedServices = snapshot.services
+	bypass.hasServices = snapshot.hasServices
 	return bypass, err
 }
 
@@ -179,28 +180,6 @@ func (b *autoRouteIPVSDNSBypass) Load() ([]ipvsDNSDestination, error) {
 	return snapshot.destinations, err
 }
 
-func (b *autoRouteIPVSDNSBypass) LoadSnapshot() (ipvsSnapshot, error) {
-	snapshot, err := readIPVSSnapshot(b.path)
-	if os.IsNotExist(err) {
-		err = nil
-	}
-	if err != nil || b.path != ipvsTablePath {
-		return snapshot, err
-	}
-	iptables, err := readIPTablesServiceDNS()
-	if err != nil {
-		return ipvsSnapshot{}, err
-	}
-	// hasServices describes IPVS forwarding and must not include iptables.
-	snapshot.services = append(snapshot.services, iptables.services...)
-	set := make(map[ipvsDNSDestination]struct{})
-	for _, backend := range append(snapshot.destinations, iptables.destinations...) {
-		set[backend] = struct{}{}
-	}
-	snapshot.destinations = sortedIPVSDNSDestinations(set)
-	return snapshot, nil
-}
-
 func (b *autoRouteIPVSDNSBypass) Destinations() []ipvsDNSDestination {
 	b.access.RLock()
 	defer b.access.RUnlock()
@@ -251,13 +230,9 @@ func (t *NativeTun) refreshIPVSDNSBypass() {
 	}
 	snapshot, err := t.ipvsDNSBypass.LoadSnapshot()
 	if err != nil {
-		if routeErr := t.refreshServiceRoutes(); routeErr != nil && t.options.Logger != nil {
-			t.options.Logger.Warn(E.Cause(routeErr, "refresh CNI DNS routes"))
-		}
 		if t.options.Logger != nil {
 			t.options.Logger.Warn(E.Cause(err, "refresh DNS service topology"))
 		}
-		return
 	}
 	t.ipvsDNSBypass.access.Lock()
 	t.ipvsDNSBypass.observed = append([]ipvsDNSDestination(nil), snapshot.destinations...)
