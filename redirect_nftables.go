@@ -60,7 +60,7 @@ func (r *autoRedirect) setupNFTables() error {
 	skipOutput := len(r.tunOptions.IncludeInterface) > 0 && !common.Contains(r.tunOptions.IncludeInterface, "lo") || common.Contains(r.tunOptions.ExcludeInterface, "lo")
 	if !skipOutput {
 		outputPriority := nftables.ChainPriorityMangle
-		if r.tunOptions.AutoRoute && !r.tunOptions.AutoRedirectMarkMode {
+		if r.tunOptions.AutoRoute {
 			outputPriority = nftables.ChainPriorityRef(*nftables.ChainPriorityNATDest + 1)
 		}
 		chainOutput := nft.AddChain(&nftables.Chain{
@@ -70,6 +70,9 @@ func (r *autoRedirect) setupNFTables() error {
 			Priority: outputPriority,
 			Type:     nftables.ChainTypeNAT,
 		})
+		if r.tunOptions.AutoRoute {
+			nftablesPreserveOutputDNAT(nft, table, chainOutput)
+		}
 		if r.tunOptions.AutoRedirectMarkMode {
 			err = r.nftablesCreateExcludeRules(nft, table, chainOutput)
 			if err != nil {
@@ -93,13 +96,20 @@ func (r *autoRedirect) setupNFTables() error {
 					return err
 				}
 			}
+			outputRoutePriority := nftables.ChainPriorityMangle
+			if r.tunOptions.AutoRoute {
+				outputRoutePriority = nftables.ChainPriorityRef(*outputPriority + 1)
+			}
 			chainOutputUDP := nft.AddChain(&nftables.Chain{
 				Name:     "output_udp_icmp",
 				Table:    table,
 				Hooknum:  nftables.ChainHookOutput,
-				Priority: nftables.ChainPriorityMangle,
+				Priority: outputRoutePriority,
 				Type:     nftables.ChainTypeRoute,
 			})
+			if r.tunOptions.AutoRoute {
+				nftablesPreserveOutputDNAT(nft, table, chainOutputUDP)
+			}
 			err = r.nftablesCreateExcludeRules(nft, table, chainOutputUDP)
 			if err != nil {
 				return err
@@ -107,10 +117,6 @@ func (r *autoRedirect) setupNFTables() error {
 			r.nftablesCreateUnreachable(nft, table, chainOutputUDP)
 			r.nftablesCreateMark(nft, table, chainOutputUDP)
 		} else {
-			if r.tunOptions.AutoRoute {
-				expressions := append(nftablesDNATStatusExpressions(), &expr.Counter{}, &expr.Verdict{Kind: expr.VerdictReturn})
-				nft.AddRule(&nftables.Rule{Table: table, Chain: chainOutput, Exprs: expressions})
-			}
 			if err = r.nftablesServiceDNSBypass(nft, table, chainOutput); err != nil {
 				return err
 			}
@@ -301,6 +307,11 @@ func (r *autoRedirect) setupNFTables() error {
 		}
 	})
 	return nil
+}
+
+func nftablesPreserveOutputDNAT(nft *nftables.Conn, table *nftables.Table, chain *nftables.Chain) {
+	expressions := append(nftablesDNATStatusExpressions(), &expr.Counter{}, &expr.Verdict{Kind: expr.VerdictReturn})
+	nft.AddRule(&nftables.Rule{Table: table, Chain: chain, Exprs: expressions})
 }
 
 // TODO; test is this works

@@ -22,9 +22,14 @@ import (
 )
 
 func TestHostDNSServiceDNAT(t *testing.T) {
-	for _, backend := range []string{"legacy", "nftables"} {
+	for _, backend := range []string{"legacy", "nftables", "nftables-marked"} {
 		t.Run(backend, func(t *testing.T) {
 			runCalicoIntegration(t, func() {
+				marked := backend == "nftables-marked"
+				port := "53"
+				if marked {
+					port = "3010"
+				}
 				setupForwardingPeers(t, "cali-pod")
 				runTestIP(t, "route", "add", "default", "via", "192.0.2.2", "dev", "edge0")
 				path, err := exec.LookPath("iptables-legacy")
@@ -35,14 +40,14 @@ func TestHostDNSServiceDNAT(t *testing.T) {
 				require.NoError(t, runIPTables(path, "-t", "nat", "-A", "OUTPUT", "-j", "KUBE-SERVICES"))
 				require.NoError(t, runIPTables(path, "-t", "nat", "-A", "PREROUTING", "-j", "KUBE-SERVICES"))
 				for _, proto := range []string{"udp", "tcp"} {
-					require.NoError(t, runIPTables(path, "-t", "nat", "-A", "KUBE-SERVICES", "-d", "10.96.0.10/32", "-p", proto, "--dport", "53", "-j", "KUBE-SVC-DNS"))
-					require.NoError(t, runIPTables(path, "-t", "nat", "-A", "KUBE-SEP-DNS", "-p", proto, "-j", "DNAT", "--to-destination", "10.85.1.27:53"))
+					require.NoError(t, runIPTables(path, "-t", "nat", "-A", "KUBE-SERVICES", "-d", "10.96.0.10/32", "-p", proto, "--dport", port, "-j", "KUBE-SVC-DNS"))
+					require.NoError(t, runIPTables(path, "-t", "nat", "-A", "KUBE-SEP-DNS", "-p", proto, "-j", "DNAT", "--to-destination", "10.85.1.27:"+port))
 				}
 				require.NoError(t, runIPTables(path, "-t", "nat", "-A", "KUBE-SVC-DNS", "-j", "KUBE-SEP-DNS"))
-				code := `import socket,selectors,struct
+				code := `import socket,selectors,struct,sys
 sel=selectors.DefaultSelector()
 for kind in [socket.SOCK_DGRAM,socket.SOCK_STREAM]:
- s=socket.socket(type=kind);s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('10.85.1.27',53))
+ s=socket.socket(type=kind);s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('10.85.1.27',int(sys.argv[1])))
  if kind==socket.SOCK_STREAM:s.listen()
  sel.register(s,selectors.EVENT_READ)
 def answer(q):return q[:2]+struct.pack('!HHHHH',0x8180,1,1,0,0)+q[12:]+bytes.fromhex('c00c000100010000003c0004')+socket.inet_aton('10.85.1.27')
@@ -56,15 +61,15 @@ while True:
    with c,c.makefile('rb') as f:
     n=int.from_bytes(f.read(2),'big');q=f.read(n);out=answer(q);c.sendall(len(out).to_bytes(2,'big')+out)
 `
-				server := exec.Command("ip", "netns", "exec", "backend", "python3", "-c", code)
+				server := exec.Command("ip", "netns", "exec", "backend", "python3", "-c", code, port)
 				require.NoError(t, server.Start())
 				t.Cleanup(func() { _ = server.Process.Kill(); _ = server.Wait() })
 				require.Eventually(t, func() bool {
 					out, _ := exec.Command("ip", "netns", "exec", "backend", "ss", "-lnut").Output()
-					return strings.Count(string(out), "10.85.1.27:53") >= 2
+					return strings.Count(string(out), "10.85.1.27:"+port) >= 2
 				}, 3*time.Second, 20*time.Millisecond)
 				query := func(proto string) error {
-					c, err := net.DialTimeout(proto, "10.96.0.10:53", time.Second)
+					c, err := net.DialTimeout(proto, "10.96.0.10:"+port, time.Second)
 					if err != nil {
 						return err
 					}
@@ -106,19 +111,33 @@ while True:
 				}
 				snapshot, err := readIPTablesServiceDNS()
 				require.NoError(t, err)
-				require.NotEmpty(t, snapshot.destinations)
+				if !marked {
+					require.NotEmpty(t, snapshot.destinations)
+				}
 				n := &NativeTun{ipvsDNSBypass: &autoRouteIPVSDNSBypass{observed: snapshot.destinations, observedServices: snapshot.services}}
 				runTestIP(t, "link", "add", "test-tun", "type", "dummy")
 				runTestIP(t, "addr", "add", "198.18.0.1/30", "dev", "test-tun")
 				runTestIP(t, "link", "set", "test-tun", "up")
-				runTestIP(t, "route", "add", "10.96.0.10/32", "dev", "test-tun")
+				if marked {
+					runTestIP(t, "route", "add", "default", "dev", "test-tun", "table", "2022")
+					runTestIP(t, "rule", "add", "pref", "9000", "fwmark", fmt.Sprintf("%#x", DefaultAutoRedirectInputMark), "lookup", "2022")
+				} else {
+					runTestIP(t, "route", "add", "10.96.0.10/32", "dev", "test-tun")
+				}
 				monitor, err := NewNetworkUpdateMonitor(logger.NOP())
 				require.NoError(t, err)
 				defer monitor.Close()
 				require.NoError(t, monitor.Start())
 				var include, exclude []*netipx.IPSet
+				if marked {
+					var b netipx.IPSetBuilder
+					b.AddPrefix(netip.MustParsePrefix("0.0.0.0/0"))
+					set, err := b.IPSet()
+					require.NoError(t, err)
+					include = []*netipx.IPSet{set}
+				}
 				redirect, err := NewAutoRedirect(AutoRedirectOptions{
-					TunOptions: &Options{Name: "test-tun", AutoRoute: true, Inet4Address: []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30")}, DNSMode: DNSModeHijack},
+					TunOptions: &Options{Name: "test-tun", AutoRoute: true, AutoRedirectMarkMode: marked, AutoRedirectInputMark: DefaultAutoRedirectInputMark, AutoRedirectOutputMark: DefaultAutoRedirectOutputMark, Inet4Address: []netip.Prefix{netip.MustParsePrefix("198.18.0.1/30")}, DNSMode: DNSModeHijack},
 					TableName:  "review", Context: context.Background(), Logger: logger.NOP(),
 					NetworkMonitor: monitor, InterfaceFinder: control.NewDefaultInterfaceFinder(),
 					CustomRedirectPort: func() int { return 12345 }, DisableNFTables: backend == "legacy",
@@ -127,7 +146,7 @@ while True:
 				})
 				require.NoError(t, err)
 				r := redirect.(*autoRedirect)
-				require.Equal(t, backend == "nftables", r.useNFTables)
+				require.Equal(t, backend != "legacy", r.useNFTables)
 				require.NoError(t, r.Start())
 				defer r.Close()
 				var failed []string
@@ -145,7 +164,7 @@ while True:
 					require.NoError(t, query(proto), "cleanup "+proto)
 					t.Log("AFTER_CLEANUP", proto, "10.85.1.27")
 				}
-				require.Empty(t, failed, "adding Mihomo DNS protection must preserve host access to the Kubernetes DNS Service")
+				require.Empty(t, failed, "host traffic must reach the original Service backend")
 			})
 		})
 	}
