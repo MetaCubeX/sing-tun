@@ -439,6 +439,9 @@ func (s *System) processIPv4TCP(ipHdr header.IPv4, tcpHdr header.TCP) (bool, err
 			}
 		}
 		if !loopback {
+			if s.rejectTCPConnection(tcpHdr.Flags(), source, destination) {
+				return false, s.resetIPv4TCP(ipHdr, tcpHdr)
+			}
 			natPort, err := s.tcpNat4.Lookup(source, destination)
 			if err != nil {
 				return false, s.resetIPv4TCP(ipHdr, tcpHdr)
@@ -524,6 +527,9 @@ func (s *System) processIPv6TCP(ipHdr header.IPv6, tcpHdr header.TCP) (bool, err
 			}
 		}
 		if !loopback {
+			if s.rejectTCPConnection(tcpHdr.Flags(), source, destination) {
+				return false, s.resetIPv6TCP(ipHdr, tcpHdr)
+			}
 			natPort, err := s.tcpNat6.Lookup(source, destination)
 			if err != nil {
 				return false, s.resetIPv6TCP(ipHdr, tcpHdr)
@@ -534,6 +540,14 @@ func (s *System) processIPv6TCP(ipHdr header.IPv6, tcpHdr header.TCP) (bool, err
 		}
 	}
 	return true, nil
+}
+
+func (s *System) rejectTCPConnection(flags header.TCPFlags, source, destination netip.AddrPort) bool {
+	if flags&(header.TCPFlagSyn|header.TCPFlagAck|header.TCPFlagRst) != header.TCPFlagSyn {
+		return false
+	}
+	handler, ok := s.handler.(TCPConnectionRejecter)
+	return ok && handler.RejectTCPConnection(M.SocksaddrFromNetIP(source), M.SocksaddrFromNetIP(destination))
 }
 
 func (s *System) resetIPv6TCP(origIPHdr header.IPv6, origTCPHdr header.TCP) error {

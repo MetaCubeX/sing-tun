@@ -33,6 +33,14 @@ type Handler interface {
 	E.Handler
 }
 
+// TCPConnectionRejecter is an optional Handler extension for the System and
+// Mixed stacks. It checks an initial TCP SYN before NAT or the local handshake.
+// Returning true sends a TCP reset. Implementations run on the packet
+// processing path and must not block.
+type TCPConnectionRejecter interface {
+	RejectTCPConnection(source, destination M.Socksaddr) bool
+}
+
 type DirectRouteContext interface {
 	WritePacket(packet []byte) error
 }
