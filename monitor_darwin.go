@@ -164,6 +164,11 @@ func (m *defaultInterfaceMonitor) checkUpdate() error {
 			defaultInterface = routeInterface
 			break
 		}
+		// The default interface can stay the same while utun routes disappear.
+		// Reuse this snapshot before suppressing unchanged interface updates.
+		if defaultInterface != nil && m.restoreIPv4Routes(routeMessages, addRoute) {
+			m.delayCheckUpdate()
+		}
 	}
 	if defaultInterface == nil {
 		return ErrNoRoute

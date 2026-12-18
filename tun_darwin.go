@@ -42,9 +42,11 @@ type NativeTun struct {
 	options         Options
 	inet4Address    [4]byte
 	inet6Address    [16]byte
-	routeSet        bool
 	writeMsgX       bool
 	dnsRegistration io.Closer
+	routeAccess     sync.Mutex
+	routeRanges     []netip.Prefix
+	routeRetry      bool
 
 	// writeAccess serializes writers on tunFd: sendmsg_x uses MSG_DONTWAIT, so a
 	// concurrent writer holding SB_LOCK makes the kernel free the whole batch yet
@@ -102,6 +104,7 @@ func (b *iovecBuffer) nextIovecsOutput(buffer *buf.Buffer) []unix.Iovec {
 
 func New(options Options) (Tun, error) {
 	var tunFd int
+	var routeRanges []netip.Prefix
 	batchSize := ((512 * 1024) / int(options.MTU)) + 1
 	if options.FileDescriptor == 0 {
 		ifIndex := -1
@@ -109,13 +112,19 @@ func New(options Options) (Tun, error) {
 		if err != nil {
 			return nil, E.New("bad tun name: ", options.Name)
 		}
+		if options.AutoRoute {
+			routeRanges, err = options.BuildAutoRouteRanges(false)
+			if err != nil {
+				return nil, err
+			}
+		}
 
 		tunFd, err = unix.Socket(unix.AF_SYSTEM, unix.SOCK_DGRAM, 2)
 		if err != nil {
 			return nil, err
 		}
 
-		err = create(tunFd, ifIndex, options.Name, options)
+		err = create(tunFd, ifIndex, options.Name, options, routeRanges)
 		if err != nil {
 			unix.Close(tunFd)
 			return nil, err
@@ -158,6 +167,7 @@ func New(options Options) (Tun, error) {
 		nativeTun.Close()
 		return nil, E.Cause(err, "set DNS")
 	}
+	nativeTun.registerAutoRoutes(routeRanges)
 	return nativeTun, nil
 }
 
@@ -184,6 +194,7 @@ func init() {
 }
 
 func (t *NativeTun) Close() error {
+	t.unregisterAutoRoutes()
 	defer flushDNSCache(t.options.Logger)
 	dnsErr := common.Close(t.dnsRegistration)
 	t.stopFd.Stop()
@@ -224,7 +235,7 @@ type addrLifetime6 struct {
 	Pltime    uint32
 }
 
-func create(tunFd int, ifIndex int, name string, options Options) error {
+func create(tunFd int, ifIndex int, name string, options Options, routeRanges []netip.Prefix) error {
 	ctlInfo := &unix.CtlInfo{}
 	copy(ctlInfo.Name[:], utunControlName)
 	err := unix.IoctlCtlInfo(tunFd, ctlInfo)
@@ -329,11 +340,6 @@ func create(tunFd int, ifIndex int, name string, options Options) error {
 		}
 	}
 	if options.AutoRoute {
-		var routeRanges []netip.Prefix
-		routeRanges, err = options.BuildAutoRouteRanges(false)
-		if err != nil {
-			return err
-		}
 		gateway4, gateway6 := options.Inet4GatewayAddr(), options.Inet6GatewayAddr()
 		for _, routeRange := range routeRanges {
 			if routeRange.Addr().Is4() {
