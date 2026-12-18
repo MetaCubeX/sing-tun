@@ -46,6 +46,7 @@ type defaultInterfaceMonitor struct {
 	checkAccess           sync.Mutex
 	element               *list.Element[NetworkUpdateCallback]
 	access                sync.Mutex
+	darwinTuns            map[*NativeTun]struct{}
 	callbacks             list.List[DefaultInterfaceUpdateCallback]
 	logger                logger.Logger
 }
