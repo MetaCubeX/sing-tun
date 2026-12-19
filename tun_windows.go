@@ -37,6 +37,10 @@ type NativeTun struct {
 	closeOnce   sync.Once
 	close       atomic.Int32
 	fwpmSession uintptr
+
+	defaultRouteFamilies []winipcfg.AddressFamily
+	defaultRouteAccess   sync.Mutex
+	interfaceListener    *winipcfg.InterfaceChangeCallback
 }
 
 func New(options Options) (WinTun, error) {
@@ -69,6 +73,23 @@ func New(options Options) (WinTun, error) {
 		session.End()
 		adapter.Close()
 		return nil, err
+	}
+	if len(nativeTun.defaultRouteFamilies) > 0 {
+		luid := winipcfg.LUID(adapter.LUID())
+		restore := func() {
+			nativeTun.restoreDefaultRoutes(luid, winipcfg.LUID.IPInterface, (*winipcfg.MibIPInterfaceRow).Set)
+		}
+		listener, err := winipcfg.RegisterInterfaceChangeCallback(func(_ winipcfg.MibNotificationType, _ *winipcfg.MibIPInterfaceRow) {
+			restore()
+		})
+		if err != nil {
+			nativeTun.Close()
+			return nil, E.Cause(err, "register TUN interface change callback")
+		}
+		nativeTun.interfaceListener = listener
+		// RAS can suppress default routes before the TUN starts. Subscribe before
+		// checking so changes that occur during startup are also handled.
+		restore()
 	}
 	return nativeTun, nil
 }
@@ -127,10 +148,15 @@ func (t *NativeTun) configure() error {
 			return err
 		}
 		for _, routeRange := range routeRanges {
+			family := winipcfg.AddressFamily(windows.AF_INET)
 			if routeRange.Addr().Is4() {
 				err = luid.AddRoute(routeRange, gateway4, 0)
 			} else {
+				family = windows.AF_INET6
 				err = luid.AddRoute(routeRange, gateway6, 0)
+			}
+			if err == nil && routeRange.Bits() == 0 {
+				t.defaultRouteFamilies = append(t.defaultRouteFamilies, family)
 			}
 		}
 		if err != nil {
@@ -399,6 +425,29 @@ func (t *NativeTun) configure() error {
 	return nil
 }
 
+func (t *NativeTun) restoreDefaultRoutes(luid winipcfg.LUID,
+	get func(winipcfg.LUID, winipcfg.AddressFamily) (*winipcfg.MibIPInterfaceRow, error),
+	set func(*winipcfg.MibIPInterfaceRow) error,
+) {
+	t.defaultRouteAccess.Lock()
+	defer t.defaultRouteAccess.Unlock()
+	if t.close.Load() == 1 {
+		return
+	}
+	for _, family := range t.defaultRouteFamilies {
+		// Read the current row rather than using the notification's row. It may
+		// belong to the RAS interface or reflect a change already repaired here.
+		row, err := get(luid, family)
+		if err == nil && row.DisableDefaultRoutes {
+			row.DisableDefaultRoutes = false
+			err = set(row)
+		}
+		if err != nil && t.options.Logger != nil {
+			t.options.Logger.Warn(E.Cause(err, "restore TUN default route options (address family ", family, ")"))
+		}
+	}
+}
+
 func (t *NativeTun) Read(p []byte) (n int, err error) {
 	t.running.Add(1)
 	defer t.running.Done()
@@ -570,6 +619,9 @@ func (t *NativeTun) Close() error {
 	var err error
 	t.closeOnce.Do(func() {
 		t.close.Store(1)
+		if t.interfaceListener != nil {
+			err = t.interfaceListener.Unregister()
+		}
 		windows.SetEvent(t.readWait)
 		t.running.Wait()
 		t.session.End()
